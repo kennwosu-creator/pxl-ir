@@ -279,9 +279,16 @@
         "</pxl-img>";
     }
 
+    let activeBlobUrl = null;
+
     async function runComparison(targetUrl) {
       const proxyUrl = PROXY_BASE + encodeURIComponent(targetUrl);
       updateSnippet(targetUrl);
+
+      if (activeBlobUrl) {
+        URL.revokeObjectURL(activeBlobUrl);
+        activeBlobUrl = null;
+      }
 
       origSize.textContent = "...";
       pxlSize.textContent = "...";
@@ -295,14 +302,17 @@
       stdBox.appendChild(img);
 
       pxlBox.innerHTML = "";
-      const pxl = document.createElement("pxl-img");
-      pxl.setAttribute("src", proxyUrl);
-      pxl.setAttribute("alt", "PXL-IR progressive stream");
-      pxlBox.appendChild(pxl);
+
+      const wakeTimer = setTimeout(function () {
+        if (cacheInfo.textContent === "Loading...") {
+          cacheInfo.textContent = "Waking Render (~50s)...";
+        }
+      }, 3000);
 
       const t0 = performance.now();
       try {
         const res = await fetch(proxyUrl);
+        clearTimeout(wakeTimer);
         const ms = Math.round(performance.now() - t0);
         if (!res.ok) throw new Error("HTTP " + res.status);
 
@@ -311,11 +321,20 @@
         const pct = res.headers.get("x-pxl-savings-percent");
         const hit = res.headers.get("x-pxl-cache") || "—";
 
+        const blob = await res.blob();
+        activeBlobUrl = URL.createObjectURL(blob);
+
+        const pxl = document.createElement("pxl-img");
+        pxl.setAttribute("src", activeBlobUrl);
+        pxl.setAttribute("alt", "PXL-IR progressive stream");
+        pxlBox.appendChild(pxl);
+
         origSize.textContent = fmtBytes(orig);
         pxlSize.textContent = fmtBytes(comp);
         savings.textContent = pct ? pct + "%" : "—";
         cacheInfo.textContent = hit + " • " + ms + "ms";
       } catch (err) {
+        clearTimeout(wakeTimer);
         cacheInfo.textContent = "Error";
         origSize.textContent = "—";
         pxlSize.textContent = "—";
