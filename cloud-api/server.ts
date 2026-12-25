@@ -151,6 +151,7 @@ app.get("/proxy", async (req, res) => {
     if (cached) {
       res.setHeader("Content-Type", "application/vnd.pxl-ir");
       res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Expose-Headers", "X-PXL-Original-Bytes, X-PXL-Compiled-Bytes, X-PXL-Savings-Percent, X-PXL-Cache");
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       res.setHeader("X-PXL-Cache", "HIT");
       res.setHeader("X-PXL-Original-Bytes", String(cached.origBytes));
@@ -221,6 +222,7 @@ app.get("/proxy", async (req, res) => {
 
     res.setHeader("Content-Type", "application/vnd.pxl-ir");
     res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Expose-Headers", "X-PXL-Original-Bytes, X-PXL-Compiled-Bytes, X-PXL-Savings-Percent, X-PXL-Cache");
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     res.setHeader("X-PXL-Cache", "MISS");
     res.setHeader("X-PXL-Original-Bytes", String(inputBuf.length));
