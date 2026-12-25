@@ -1,0 +1,251 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PXL-IR vs. Standard &lt;img&gt; — Live Slow 4G Benchmark</title>
+  <script type="module" src="./pxl-img.js"></script>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card: #121826;
+      --border: #243044;
+      --text: #e5e7eb;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --good: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .sub { color: var(--muted); font-size: 0.92rem; margin-top: 0.25rem; }
+    .controls { display: flex; gap: 0.75rem; align-items: center; }
+    button {
+      background: var(--accent);
+      color: #082f49;
+      border: none;
+      border-radius: 8px;
+      padding: 0.65rem 1.15rem;
+      font-weight: 700;
+      font-size: 0.92rem;
+      cursor: pointer;
+    }
+    button:hover { filter: brightness(1.08); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 1.25rem;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .badge {
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.25rem 0.55rem;
+      border-radius: 999px;
+      background: #1e293b;
+      color: var(--muted);
+    }
+    .badge.good { background: rgba(34, 197, 94, 0.16); color: var(--good); }
+    .stage {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .stage img, .stage pxl-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.5rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+    }
+    .metric {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.5rem;
+    }
+    .metric .label { color: var(--muted); font-size: 0.7rem; display: block; }
+    .metric .val { font-weight: 700; font-size: 0.92rem; margin-top: 0.15rem; display: block; }
+    .val.good { color: var(--good); }
+    .val.warn { color: var(--warn); }
+    .tip {
+      margin-top: 1.25rem;
+      padding: 0.85rem 1rem;
+      border-radius: 8px;
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      color: #bae6fd;
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>PXL-IR vs. Standard <code>&lt;img&gt;</code></h1>
+        <div class="sub">Side-by-side live race. Turn on DevTools → Network → <strong>Slow 4G</strong> and click <strong>Run Race</strong>.</div>
+      </div>
+      <div class="controls">
+        <button id="runBtn">Run Race</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <!-- Standard <img> -->
+      <section class="card">
+        <div class="card-head">
+          <strong>Standard <code>&lt;img&gt;</code></strong>
+          <span class="badge">Baseline</span>
+        </div>
+        <div class="stage" id="stdStage">
+          <span style="color:#64748b;font-size:0.85rem;">Waiting to start…</span>
+        </div>
+        <div class="metrics">
+          <div class="metric"><span class="label">First Paint</span><span class="val warn" id="stdFvp">—</span></div>
+          <div class="metric"><span class="label">Total Load</span><span class="val" id="stdTotal">—</span></div>
+          <div class="metric"><span class="label">Payload</span><span class="val" id="stdBytes">—</span></div>
+        </div>
+      </section>
+
+      <!-- <pxl-img> -->
+      <section class="card">
+        <div class="card-head">
+          <strong><code>&lt;pxl-img&gt;</code> (PXL-IR)</strong>
+          <span class="badge good" id="speedupBadge">Streaming</span>
+        </div>
+        <div class="stage" id="pxlStage">
+          <span style="color:#64748b;font-size:0.85rem;">Waiting to start…</span>
+        </div>
+        <div class="metrics">
+          <div class="metric"><span class="label">Layer 0 Paint</span><span class="val good" id="pxlFvp">—</span></div>
+          <div class="metric"><span class="label">Total Load</span><span class="val" id="pxlTotal">—</span></div>
+          <div class="metric"><span class="label">Payload</span><span class="val" id="pxlBytes">—</span></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="tip">
+      <strong>Tip:</strong> Put your original photo at <code>runtime-web/original.jpg</code> (or change <code>STD_SRC</code> inside <code>compare.html</code>) to race it directly against <code>compiled.pxlb</code>.
+    </div>
+  </div>
+
+  <script>
+    const STD_SRC = "./original.jpg";     // Change if your photo has a different filename
+    const PXL_SRC = "./compiled.pxlb";
+
+    const fmtBytes = (b) => b ? `${(b / 1024).toFixed(1)} KB` : "—";
+    const fmtMs = (ms) => ms != null ? `${ms.toFixed(0)} ms` : "—";
+
+    let stdPaintMs = null;
+
+    function runRace() {
+      const bust = `?t=${Date.now()}`;
+      stdPaintMs = null;
+
+      // Reset readouts
+      document.getElementById("stdFvp").textContent = "loading…";
+      document.getElementById("stdTotal").textContent = "loading…";
+      document.getElementById("stdBytes").textContent = "—";
+      document.getElementById("pxlFvp").textContent = "loading…";
+      document.getElementById("pxlTotal").textContent = "loading…";
+      document.getElementById("pxlBytes").textContent = "—";
+      document.getElementById("speedupBadge").textContent = "Racing…";
+
+      // 1. Standard <img>
+      const stdStage = document.getElementById("stdStage");
+      stdStage.innerHTML = "";
+      const img = document.createElement("img");
+      img.alt = "Standard baseline image";
+      const tStd = performance.now();
+      img.onload = () => {
+        stdPaintMs = performance.now() - tStd;
+        document.getElementById("stdFvp").textContent = fmtMs(stdPaintMs);
+        document.getElementById("stdTotal").textContent = fmtMs(stdPaintMs);
+        const entry = performance.getEntriesByName(img.src)[0];
+        if (entry && entry.encodedBodySize) {
+          document.getElementById("stdBytes").textContent = fmtBytes(entry.encodedBodySize);
+        } else {
+          document.getElementById("stdBytes").textContent = "see Network";
+        }
+        updateBadge();
+      };
+      img.onerror = () => {
+        document.getElementById("stdFvp").textContent = "no file";
+        document.getElementById("stdTotal").textContent = "add original.jpg";
+      };
+      img.src = STD_SRC + bust;
+      stdStage.appendChild(img);
+
+      // 2. <pxl-img>
+      const pxlStage = document.getElementById("pxlStage");
+      pxlStage.innerHTML = "";
+      const el = document.createElement("pxl-img");
+      el.setAttribute("alt", "PXL-IR streamed image");
+      el.addEventListener("pxl-load", (e) => {
+        const { bytes, firstPaintMs, totalMs } = e.detail;
+        document.getElementById("pxlFvp").textContent = fmtMs(firstPaintMs);
+        document.getElementById("pxlTotal").textContent = fmtMs(totalMs);
+        document.getElementById("pxlBytes").textContent = fmtBytes(bytes);
+        el.dataset.fvp = firstPaintMs ?? "";
+        updateBadge();
+      });
+      el.setAttribute("src", PXL_SRC + bust);
+      pxlStage.appendChild(el);
+    }
+
+    function updateBadge() {
+      const el = document.querySelector("#pxlStage pxl-img");
+      const pxlFvp = el && el.dataset.fvp ? parseFloat(el.dataset.fvp) : null;
+      if (stdPaintMs && pxlFvp) {
+        const ratio = (stdPaintMs / pxlFvp).toFixed(1);
+        document.getElementById("speedupBadge").textContent = `${ratio}× faster first paint`;
+      }
+    }
+
+    document.getElementById("runBtn").addEventListener("click", runRace);
+    runRace();
+  </script>
+</body>
+</html>
