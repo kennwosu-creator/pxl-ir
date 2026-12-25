@@ -1,0 +1,23 @@
+﻿{
+  "name": "@pxl-ir/element",
+  "version": "0.1.0",
+  "description": "Drop-in <pxl-img> Web Component for streaming PXL-IR (.pxlb) binary images",
+  "type": "module",
+  "main": "pxl-img.js",
+  "exports": {
+    ".": "./pxl-img.js"
+  },
+  "files": [
+    "pxl-img.js",
+    "README.md"
+  ],
+  "keywords": [
+    "pxl-ir",
+    "pxlb",
+    "web-component",
+    "image-streaming",
+    "performance",
+    "lcp"
+  ],
+  "license": "MIT"
+}
