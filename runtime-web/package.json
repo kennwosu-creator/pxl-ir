@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "@pxl-ir/element",
   "version": "0.1.0",
   "description": "Drop-in <pxl-img> Web Component for streaming PXL-IR (.pxlb) binary images",
