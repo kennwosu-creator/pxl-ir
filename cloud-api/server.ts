@@ -1,4 +1,4 @@
-﻿import express from "express";
+import express from "express";
 import multer from "multer";
 import sharp from "sharp";
 import cors from "cors";
@@ -135,6 +135,103 @@ app.post("/compile", upload.single("image"), async (req, res) => {
 });
 
 const PORT = Number(process.env.PORT) || 4000;
+
+// --- Stage 2: Zero-Config URL Proxy (GET /proxy?url=https://...) ---
+const proxyCache = new Map<string, { buf: Buffer; origBytes: number; savings: string }>();
+
+app.get("/proxy", async (req, res) => {
+  const targetUrl = String(req.query.url || "").trim();
+  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+    return res.status(400).send("Missing or invalid ?url= parameter (must start with http:// or https://)");
+  }
+
+  try {
+    // 1. Serve from cache if already compiled
+    const cached = proxyCache.get(targetUrl);
+    if (cached) {
+      res.setHeader("Content-Type", "application/vnd.pxl-ir");
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      res.setHeader("X-PXL-Cache", "HIT");
+      res.setHeader("X-PXL-Original-Bytes", String(cached.origBytes));
+      res.setHeader("X-PXL-Compiled-Bytes", String(cached.buf.length));
+      res.setHeader("X-PXL-Savings-Percent", cached.savings);
+      return res.send(cached.buf);
+    }
+
+    // 2. Fetch the remote image
+    const upstream = await fetch(targetUrl);
+    if (!upstream.ok) {
+      return res.status(502).send(`Failed to fetch upstream image: HTTP ${upstream.status}`);
+    }
+    const inputBuf = Buffer.from(await upstream.arrayBuffer());
+
+    // 3. Resize to max 1280px, extract average color gradient + AVIF patch
+    const resized = await sharp(inputBuf)
+      .resize({ width: 1280, withoutEnlargement: true })
+      .toBuffer({ resolveWithObject: true });
+    const width = resized.info.width;
+    const height = resized.info.height;
+    const stats = await sharp(resized.data).stats();
+    const [r, g, b] = stats.channels.map((c) => Math.round(c.mean));
+    const avifBuf = await sharp(resized.data).avif({ quality: 50 }).toBuffer();
+
+    // 4. Emit minimal PXLB stream: Header + Layer 0 Gradient + AVIF Patch
+    const varint = (n: number) => {
+      const out: number[] = [];
+      let v = n >>> 0;
+      while (v >= 0x80) { out.push((v & 0x7f) | 0x80); v >>>= 7; }
+      out.push(v);
+      return Buffer.from(out);
+    };
+    const chunk = (id: number, op: number, payload: Buffer) =>
+      Buffer.concat([varint(id), Buffer.from([op]), varint(payload.length), payload]);
+
+    const header = Buffer.alloc(12);
+    header.write("PXLB", 0, "ascii");
+    header.writeUInt8(1, 4);      // version
+    header.writeUInt8(0, 5);      // flags
+    header.writeUInt16LE(width, 6);
+    header.writeUInt16LE(height, 8);
+    header.writeUInt16LE(0, 10);  // reserved
+
+    const gradPayload = Buffer.from([
+      0x5a, 0x00, 0x02,
+      0x00, r, g, b, 0xff,
+      0xff, Math.max(0, r - 25), Math.max(0, g - 25), Math.max(0, b - 25), 0xff
+    ]);
+
+    const patchHeader = Buffer.alloc(7);
+    patchHeader.writeUInt16LE(0, 0);      // layer/flags
+    patchHeader.writeUInt8(1, 2);         // codec: 1 = AVIF
+    patchHeader.writeUInt16LE(width, 3);
+    patchHeader.writeUInt16LE(height, 5);
+    const patchPayload = Buffer.concat([patchHeader, varint(avifBuf.length), avifBuf]);
+
+    const pxlb = Buffer.concat([
+      header,
+      chunk(1, 0x01, Buffer.from([0x00, 0x00, 0xff])),
+      chunk(2, 0x10, gradPayload),
+      chunk(3, 0x40, patchPayload),
+      chunk(4, 0xff, Buffer.alloc(0))
+    ]);
+
+    const savings = (((inputBuf.length - pxlb.length) / inputBuf.length) * 100).toFixed(1);
+    proxyCache.set(targetUrl, { buf: pxlb, origBytes: inputBuf.length, savings });
+
+    res.setHeader("Content-Type", "application/vnd.pxl-ir");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader("X-PXL-Cache", "MISS");
+    res.setHeader("X-PXL-Original-Bytes", String(inputBuf.length));
+    res.setHeader("X-PXL-Compiled-Bytes", String(pxlb.length));
+    res.setHeader("X-PXL-Savings-Percent", savings);
+    return res.send(pxlb);
+  } catch (err: any) {
+    return res.status(500).send(`Proxy compile error: ${err?.message ?? String(err)}`);
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`PXL-IR Cloud Auto-Compiler running on http://localhost:${PORT}`);
   console.log(`  POST http://localhost:${PORT}/compile (multipart field: "image")`);
