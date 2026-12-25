@@ -139,9 +139,50 @@ const PORT = Number(process.env.PORT) || 4000;
 // --- Stage 2: Zero-Config URL Proxy (GET /proxy?url=https://...) ---
 const proxyCache = new Map<string, { buf: Buffer; origBytes: number; savings: string }>();
 
+// --- Stage 3.3: Hardening Helpers (LRU Cache, Rate Limit, SSRF Guard) ---
+const MAX_CACHE_ENTRIES = 100;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQ = 30;
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const bucket = rateBuckets.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    rateBuckets.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return false;
+  }
+  bucket.count += 1;
+  return bucket.count > RATE_LIMIT_MAX_REQ;
+}
+
+function isBlockedHost(urlStr: string): boolean {
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.toLowerCase();
+    if (host === "localhost" || host.endsWith(".local")) return true;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function cacheSetLRU(key: string, val: { buf: Buffer; origBytes: number; savings: string }) {
+  if (proxyCache.has(key)) {
+    proxyCache.delete(key);
+  } else if (proxyCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = proxyCache.keys().next().value;
+    if (oldestKey !== undefined) proxyCache.delete(oldestKey);
+  }
+  proxyCache.set(key, val);
+}
+
 app.get("/proxy", async (req, res) => {
   const targetUrl = String(req.query.url || "").trim();
-  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+  const clientIp = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+  if (isRateLimited(clientIp)) { return res.status(429).send("Rate limit exceeded (max 30 requests/minute)."); }
+  if (!targetUrl || !/^https?:\/\//i.test(targetUrl) || isBlockedHost(targetUrl)) {
     return res.status(400).send("Missing or invalid ?url= parameter (must start with http:// or https://)");
   }
 
@@ -149,11 +190,14 @@ app.get("/proxy", async (req, res) => {
     // 1. Serve from cache if already compiled
     const cached = proxyCache.get(targetUrl);
     if (cached) {
+      proxyCache.delete(targetUrl);
+      proxyCache.set(targetUrl, cached);
       res.setHeader("Content-Type", "application/vnd.pxl-ir");
       res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Expose-Headers", "X-PXL-Original-Bytes, X-PXL-Compiled-Bytes, X-PXL-Savings-Percent, X-PXL-Cache");
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       res.setHeader("X-PXL-Cache", "HIT");
+      res.setHeader("X-PXL-Cache-Size", String(proxyCache.size));
       res.setHeader("X-PXL-Original-Bytes", String(cached.origBytes));
       res.setHeader("X-PXL-Compiled-Bytes", String(cached.buf.length));
       res.setHeader("X-PXL-Savings-Percent", cached.savings);
@@ -218,13 +262,14 @@ app.get("/proxy", async (req, res) => {
     ]);
 
     const savings = (((inputBuf.length - pxlb.length) / inputBuf.length) * 100).toFixed(1);
-    proxyCache.set(targetUrl, { buf: pxlb, origBytes: inputBuf.length, savings });
+    cacheSetLRU(targetUrl, { buf: pxlb, origBytes: inputBuf.length, savings });
 
     res.setHeader("Content-Type", "application/vnd.pxl-ir");
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Expose-Headers", "X-PXL-Original-Bytes, X-PXL-Compiled-Bytes, X-PXL-Savings-Percent, X-PXL-Cache");
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     res.setHeader("X-PXL-Cache", "MISS");
+    res.setHeader("X-PXL-Cache-Size", String(proxyCache.size));
     res.setHeader("X-PXL-Original-Bytes", String(inputBuf.length));
     res.setHeader("X-PXL-Compiled-Bytes", String(pxlb.length));
     res.setHeader("X-PXL-Savings-Percent", savings);
