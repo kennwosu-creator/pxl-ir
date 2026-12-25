@@ -11,7 +11,7 @@ if (!defined("ABSPATH")) {
     exit;
 }
 
-define("PXL_IR_PROXY_BASE", "https://pxl-ir.onrender.com/proxy?url=");
+define("PXL_IR_PROXY_BASE", "https://pxl-ir-edge.pxl-ir-cdn.workers.dev?url=");
 
 // 1. Load @pxl-ir/element web component as an ES module
 add_action("wp_head", function () {
