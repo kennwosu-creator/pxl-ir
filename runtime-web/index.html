@@ -1,0 +1,269 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PXL-IR Phase 5: Live Browser & Benchmark Viewer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: #0b0d14;
+      color: #e2e8f0;
+      padding: 20px;
+    }
+    h1 { font-size: 1.2rem; color: #38bdf8; margin-bottom: 12px; }
+    .controls { display: flex; gap: 10px; margin-bottom: 14px; }
+    .btn {
+      background: #2563eb;
+      color: white;
+      border: none;
+      padding: 8px 14px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 0.85rem;
+    }
+    .btn.secondary { background: #334155; }
+    .btn:hover { opacity: 0.9; }
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 380px;
+      gap: 16px;
+      align-items: start;
+    }
+    .canvas-wrap {
+      background: #000;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    canvas { display: block; width: 100%; height: auto; }
+    .panel {
+      background: #111827;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 14px;
+      font-size: 0.82rem;
+    }
+    .stat { margin-bottom: 6px; color: #94a3b8; }
+    .stat strong { color: #4ade80; }
+    #log {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid #1e293b;
+      max-height: 360px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      line-height: 1.45;
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <h1>PXL-IR Phase 5: Real-World Browser Viewer</h1>
+  <div class="controls">
+    <button class="btn" onclick="renderPxlb('compiled.pxlb', false)">Load compiled.pxlb (Real Photo)</button>
+    <button class="btn secondary" onclick="renderPxlb('compiled.pxlb', true)">Replay Progressive Stream</button>
+    <button class="btn secondary" onclick="renderPxlb('sample.pxlb', false)">Load sample.pxlb (Procedural)</button>
+  </div>
+
+  <div class="layout">
+    <div class="canvas-wrap">
+      <canvas id="pxl-canvas" width="1920" height="1080"></canvas>
+    </div>
+    <div class="panel">
+      <div class="stat">Source: <strong id="stat-src">-</strong></div>
+      <div class="stat">Payload Size: <strong id="stat-bytes">-</strong></div>
+      <div class="stat">Canvas: <strong id="stat-dim">-</strong></div>
+      <div class="stat">Layer 0 (First Paint): <strong id="stat-ttfp">-</strong></div>
+      <div class="stat">Total Decode + Render: <strong id="stat-time">-</strong></div>
+      <div id="log"></div>
+    </div>
+  </div>
+
+  <script>
+    class ByteReader {
+      constructor(u8) { this.u8 = u8; this.pos = 0; }
+      remaining() { return this.u8.length - this.pos; }
+      readU8() { return this.u8[this.pos++]; }
+      readU16LE() { return (this.readU8() | (this.readU8() << 8)) >>> 0; }
+      readI16LE() { const v = this.readU16LE(); return v >= 0x8000 ? v - 0x10000 : v; }
+      readU32LE() {
+        return (this.readU8() | (this.readU8() << 8) | (this.readU8() << 16) | (this.readU8() << 24)) >>> 0;
+      }
+      readVarint() {
+        let res = 0, shift = 0;
+        while (true) {
+          const b = this.readU8();
+          res |= (b & 0x7f) << shift;
+          if ((b & 0x80) === 0) return res >>> 0;
+          shift += 7;
+        }
+      }
+      readZigzag() { const n = this.readVarint(); return (n >>> 1) ^ -(n & 1); }
+      slice(len) { const s = this.u8.subarray(this.pos, this.pos + len); this.pos += len; return s; }
+      readString() { return new TextDecoder().decode(this.slice(this.readVarint())); }
+    }
+
+    function rgba(r, g, b, a) { return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`; }
+
+    function mulberry32(seed) {
+      return function() {
+        let t = (seed += 0x6d2b79f5);
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function drawProceduralMaterial(ctx, width, height, matType, seed, scale, tint) {
+      const tile = document.createElement("canvas");
+      const size = Math.max(32, Math.round(96 * scale));
+      tile.width = size; tile.height = size;
+      const tctx = tile.getContext("2d");
+      const img = tctx.createImageData(size, size);
+      const rand = mulberry32(seed);
+      for (let i = 0; i < img.data.length; i += 4) {
+        const grain = (rand() - 0.5) * (matType === 1 ? 42 : 24);
+        img.data[i]     = Math.max(0, Math.min(255, tint[0] + grain));
+        img.data[i + 1] = Math.max(0, Math.min(255, tint[1] + grain));
+        img.data[i + 2] = Math.max(0, Math.min(255, tint[2] + grain));
+        img.data[i + 3] = 255;
+      }
+      tctx.putImageData(img, 0, 0);
+      ctx.fillStyle = ctx.createPattern(tile, "repeat");
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    function logMsg(msg) {
+      const el = document.getElementById("log");
+      el.textContent += msg + "\n";
+    }
+
+    async function renderPxlb(url, slowDemo = false) {
+      const canvas = document.getElementById("pxl-canvas");
+      const ctx = canvas.getContext("2d");
+      document.getElementById("log").textContent = "";
+      document.getElementById("stat-src").textContent = url;
+      document.getElementById("stat-ttfp").textContent = "-";
+
+      const t0 = performance.now();
+      const res = await fetch(url);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      const r = new ByteReader(buf);
+
+      const magic = new TextDecoder().decode(r.slice(4));
+      if (magic !== "PXLB") throw new Error("Invalid PXLB magic header");
+      const ver = r.readU8();
+      const flags = r.readU8();
+      const width = r.readU16LE();
+      const height = r.readU16LE();
+      r.readU16LE();
+
+      canvas.width = width;
+      canvas.height = height;
+      ctx.clearRect(0, 0, width, height);
+
+      document.getElementById("stat-bytes").textContent = `${buf.length.toLocaleString()} bytes`;
+      document.getElementById("stat-dim").textContent = `${width}x${height}`;
+      logMsg(`[HEADER] PXLB v${ver} | ${width}x${height} | ${flags & 1 ? "OKLCH" : "sRGB"}`);
+
+      let firstPaintRecorded = false;
+
+      while (r.remaining() > 0) {
+        const chunkId = r.readVarint();
+        const opcode = r.readU8();
+        const len = r.readVarint();
+        const p = new ByteReader(r.slice(len));
+
+        if (slowDemo && opcode === 0x40) await new Promise(res => setTimeout(res, 800));
+        else if (slowDemo) await new Promise(res => setTimeout(res, 180));
+
+        switch (opcode) {
+          case 0x01: {
+            const id = p.readU8(); p.readU8();
+            const opacity = p.readU8();
+            ctx.save(); ctx.globalAlpha = opacity / 255;
+            logMsg(`[#${chunkId}] OP_LAYER_BEGIN id=${id}`);
+            break;
+          }
+          case 0x10: {
+            const angle = p.readI16LE();
+            const stopCount = p.readU8();
+            const rad = (angle * Math.PI) / 180;
+            const grad = ctx.createLinearGradient(
+              width / 2 - Math.cos(rad) * width / 2,
+              height / 2 - Math.sin(rad) * height / 2,
+              width / 2 + Math.cos(rad) * width / 2,
+              height / 2 + Math.sin(rad) * height / 2
+            );
+            for (let i = 0; i < stopCount; i++) {
+              grad.addColorStop(p.readU8() / 255, rgba(p.readU8(), p.readU8(), p.readU8(), p.readU8()));
+            }
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, width, height);
+            if (!firstPaintRecorded) {
+              document.getElementById("stat-ttfp").textContent = `${(performance.now() - t0).toFixed(2)} ms`;
+              firstPaintRecorded = true;
+            }
+            logMsg(`[#${chunkId}] OP_GRAD_LINEAR angle=${angle}deg stops=${stopCount}`);
+            break;
+          }
+          case 0x20: {
+            const matType = p.readU8(), seed = p.readU32LE(), scale = p.readU16LE() / 256;
+            const tint = [p.readU8(), p.readU8(), p.readU8(), p.readU8()];
+            drawProceduralMaterial(ctx, width, height, matType, seed, scale, tint);
+            logMsg(`[#${chunkId}] OP_MAT_PROC type=${matType} seed=${seed}`);
+            break;
+          }
+          case 0x30: {
+            const vcount = p.readVarint();
+            let x = 0, y = 0;
+            ctx.beginPath();
+            for (let i = 0; i < vcount; i++) {
+              x += p.readZigzag(); y += p.readZigzag();
+              if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.closePath(); ctx.clip();
+            logMsg(`[#${chunkId}] OP_MASK_POLY vertices=${vcount}`);
+            break;
+          }
+          case 0x40: {
+            const patchId = p.readU16LE();
+            const codec = p.readU8(); // 1 = avif, 2 = webp
+            const pw = p.readU16LE(), ph = p.readU16LE();
+            const byteLen = p.readVarint();
+            const rawBytes = p.slice(byteLen);
+            const mime = codec === 1 ? "image/avif" : "image/webp";
+            const blob = new Blob([rawBytes], { type: mime });
+            const bitmap = await createImageBitmap(blob);
+            ctx.drawImage(bitmap, 0, 0, pw, ph);
+            bitmap.close();
+            logMsg(`[#${chunkId}] OP_PATCH_RASTER id=${patchId} (${mime}, ${byteLen.toLocaleString()} B)`);
+            break;
+          }
+          case 0x50: {
+            const fill = rgba(p.readU8(), p.readU8(), p.readU8(), p.readU8());
+            const d = p.readString();
+            ctx.fillStyle = fill; ctx.fill(new Path2D(d));
+            logMsg(`[#${chunkId}] OP_PATH_VECTOR`);
+            break;
+          }
+          case 0xff: {
+            ctx.restore();
+            logMsg(`[#${chunkId}] OP_LAYER_END`);
+            break;
+          }
+          default:
+            logMsg(`[#${chunkId}] UNKNOWN OPCODE 0x${opcode.toString(16)}`);
+        }
+      }
+
+      document.getElementById("stat-time").textContent = `${(performance.now() - t0).toFixed(2)} ms`;
+    }
+
+    renderPxlb("compiled.pxlb", false);
+  </script>
+</body>
+</html>

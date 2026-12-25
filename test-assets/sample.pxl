@@ -1,0 +1,18 @@
+﻿@pxl v1.0 canvas(1920, 1080) colorspace(oklch)
+
+layer 0 sky {
+  grad linear(angle: 135deg) [
+    0.0 -> #1A1A2E,
+    0.6 -> #16213E,
+    1.0 -> #0F3460
+  ]
+}
+
+layer 1 ground {
+  mask poly[(0,700), (1920,700), (1920,1080), (0,1080)]
+  mat asphalt(seed: 42, scale: 1.5, tint: #2B2D42)
+}
+
+layer 2 badge {
+  path fill(#E94560) d("M100 100 L260 100 L260 180 L100 180 Z")
+}

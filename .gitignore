@@ -1,0 +1,4 @@
+﻿node_modules/
+decoder-wasm/target/
+*.log
+.DS_Store
