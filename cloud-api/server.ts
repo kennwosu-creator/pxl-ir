@@ -1,9 +1,70 @@
-import express from "express";
+﻿import express from "express";
 import multer from "multer";
 import sharp from "sharp";
 import cors from "cors";
 
 const app = express();
+
+// Stripe Webhook — MUST be before app.use(express.json()) for raw signature verification
+app.post(
+  "/webhooks/stripe",
+  express.raw({ type: "application/json" }),
+  async (req: express.Request, res: express.Response) => {
+    const Stripe = (await import("stripe")).default;
+    const crypto = await import("crypto");
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY as string);
+
+    const sig = req.headers["stripe-signature"] as string;
+    let event: any;
+
+    try {
+      event = stripe.webhooks.constructEvent(
+        req.body,
+        sig,
+        process.env.STRIPE_WEBHOOK_SECRET as string
+      );
+    } catch (err: any) {
+      console.error("Stripe webhook signature verification failed:", err.message);
+      return res.status(400).send(`Webhook Error: ${err.message}`);
+    }
+
+    if (event.type === "checkout.session.completed") {
+      const session = event.data.object;
+      const apiKey = "pxl_live_" + crypto.randomBytes(24).toString("hex");
+      const customerEmail = session.customer_details?.email || "unknown";
+      const plan = session.metadata?.plan || "pro";
+
+      const kvPayload = JSON.stringify({
+        active: true,
+        plan,
+        email: customerEmail,
+        stripeSessionId: session.id,
+        createdAt: new Date().toISOString(),
+      });
+
+      const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${process.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${process.env.CF_KV_NAMESPACE_ID}/values/${apiKey}`;
+
+      const cfRes = await fetch(cfUrl, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${process.env.CF_API_TOKEN}`,
+          "Content-Type": "text/plain",
+        },
+        body: kvPayload,
+      });
+
+      if (!cfRes.ok) {
+        const errText = await cfRes.text();
+        console.error("Cloudflare KV write failed:", errText);
+        return res.status(500).send("KV provisioning failed");
+      }
+
+      console.log(`Provisioned PXL-IR API key for ${customerEmail}: ${apiKey}`);
+    }
+
+    return res.json({ received: true });
+  }
+);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
 
 app.use(cors());
@@ -283,3 +344,4 @@ app.listen(PORT, () => {
   console.log(`PXL-IR Cloud Auto-Compiler running on http://localhost:${PORT}`);
   console.log(`  POST http://localhost:${PORT}/compile (multipart field: "image")`);
 });
+
